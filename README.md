@@ -37,13 +37,6 @@ Aturannya tidak melihat nilai G_Ic maupun hasil model.
 
 Catatan jujur: penyusun aturan (asisten AI) sudah tahu sumber S32 bernilai ekstrem ketika menulisnya. Karena itu hasil pada semua 349 baris juga dilaporkan.
 
-### Yang sudah dicek asisten AI (bukan verifikasi tim)
-
-- 33 DOI sumber baru terdaftar di Crossref dengan judul yang sesuai topik. 4 sumber baru berupa tautan repositori tanpa DOI, belum dicek.
-- 26 nilai G_Ic dari baris baru cocok dengan teks lengkap di PubMed Central (10.3390/polym14245565, 10.3390/polym12112512, 10.3390/ma4111967, 10.3390/ma16196611). Hanya nilai target, bukan kolom input.
-- 13 baris dari sumber S105 berasal dari pindaian OCR dan belum dicocokkan.
-
-Status verifikasi di data tidak diubah oleh pengecekan ini.
 
 ## Isi folder
 
