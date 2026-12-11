@@ -1,6 +1,7 @@
 """Demo prediksi G_Ic propagation (DCB Mode I), MT5022 Kelompok 4.
 
 Wizard 4 langkah: pilih data laminat (spesimen dan curing opsional), lalu lihat hasil dan grafik.
+Contoh dari jurnal mengisi form dan membandingkan tebakan dengan nilai yang dilaporkan.
 Semua angka hasil dibaca dari data/ dan outputs/ (hasil notebook).
 """
 import base64
@@ -99,6 +100,13 @@ header[data-testid="stHeader"] {{ background: transparent; }}
 .st-key-next button:disabled {{ background: {PANEL}; border-color: {LINE}; color: {MUTED}; cursor: not-allowed; }}
 .st-key-back button, .st-key-reset button {{ min-height: 44px; border-color: {LINE}; color: {INK}; background: #fff; }}
 
+.ex-title {{ font-size: .95rem; color: {INK}; font-weight: 600; margin: 22px 0 2px; }}
+[class*="st-key-ex"] button {{ min-height: 44px; border-color: {FAINT}; color: {INK}; background: #fff; }}
+[class*="st-key-ex"] button:hover {{ border-color: {TEAL}; color: {TEAL}; }}
+.duo {{ display: flex; flex-wrap: wrap; gap: 14px 40px; margin: 6px 0 2px; }}
+.duo .res-sub {{ margin: 0 0 4px; }}
+.res-num.tebak {{ color: {ACCENT}; }}
+.res-box a {{ color: {TEAL}; overflow-wrap: anywhere; }}
 .need {{ font-size: .86rem; color: {MUTED}; margin: 6px 0 0; }}
 .stApp button:focus-visible {{ outline: 2px solid {ACCENT}; outline-offset: 2px; }}
 [class*="st-key-nav"] button:focus-visible {{ outline-color: #f2a65a; }}
@@ -141,6 +149,9 @@ def show(chart, height="content", desc=None):
 @st.cache_data
 def load():
     data = pd.read_csv(HERE / "data" / "data_bersih.csv")
+    # Tebakan dari model yang tidak dilatih dengan jurnal baris itu (hasil notebook).
+    oof = pd.read_csv(HERE / "outputs" / "prediksi_oof.csv", index_col="test_id")["prediksi_jm2"]
+    data["tebakan_oof"] = data.test_id.map(oof)
     summary = json.loads((HERE / "outputs" / "ringkasan.json").read_text(encoding="utf-8"))
     return data, summary
 
@@ -173,7 +184,15 @@ ss = st.session_state
 ss.setdefault("step", 0)
 ss.setdefault("vals", {})
 ss.setdefault("gen", 0)
+ss.setdefault("example", None)
 vals = ss.vals
+by_id = data.set_index("test_id")
+checked = by_id[by_id.terverifikasi & by_id.tebakan_oof.notna()]
+off = (checked.tebakan_oof - checked[TARGET]).abs() / checked[TARGET]
+typical = ((by_id.tebakan_oof - by_id[TARGET]).abs() / by_id[TARGET]).median()
+EXAMPLES = {"Contoh tepat": off.idxmin(), "Contoh biasa": (off - typical).abs().idxmin(),
+            # Nomor dua terjauh: yang paling jauh (nilai jurnal 26) terlalu ekstrem untuk contoh.
+            "Contoh meleset jauh": off.nlargest(2).index[-1]}
 
 
 def go(i):
@@ -183,8 +202,28 @@ def go(i):
 def reset():
     ss.vals = {}
     ss.step = 0
+    ss.example = None
     # Kunci widget baru, supaya pilihan lama di layar tidak menimpa nilai awal.
     ss.gen += 1
+
+
+def use_example(test_id):
+    if test_id is None:
+        return
+    record = by_id.loc[test_id]
+    filled = {c: str(record[c]) for c in REQUIRED}
+    dose = DOSE_BY_TYPE.get(filled["jenis_toughener"])
+    if dose and not pd.isna(record[dose]):
+        filled[dose] = float(record[dose])
+    ss.vals = dict(filled)
+    ss.example = (test_id, filled)
+    ss.gen += 1
+    ss.step = LAST
+
+
+def example_label(test_id):
+    r = by_id.loc[test_id]
+    return f"{test_id}: {r.jenis_serat}/{r.jenis_matriks}, {r.arsitektur}, jurnal {num(r[TARGET])} J/m²"
 
 
 def build_row():
@@ -237,6 +276,15 @@ if ss.step == LAST:
     used_extra = [c for c in EXTRA if not pd.isna(row[c])]
     estimate = float((model_full if used_extra else model).predict(pd.DataFrame([row]))[0])
     mae_used = mae_full if used_extra else S["mae_model"]
+    example = None
+    if ss.example:
+        test_id, filled = ss.example
+        # Begitu satu isian diubah, perbandingan dengan jurnal tidak berlaku lagi.
+        if {c: v for c, v in vals.items() if v is not None} == filled:
+            example = by_id.loc[test_id]
+            estimate, used_extra, mae_used = float(example.tebakan_oof), [], S["mae_model"]
+        else:
+            ss.example = None
     similar = data[(data.jenis_serat == row["jenis_serat"]) & (data.jenis_matriks == row["jenis_matriks"])
                    & (data.jenis_toughener == row["jenis_toughener"])]
 
@@ -270,6 +318,15 @@ with st.container(key="card"):
                     if dose:
                         number(dose)
 
+                    st.html('<p class="ex-title">Atau coba data dari jurnal</p><p class="step-note">Form terisi sesuai '
+                            'laporan jurnal, lalu tebakan dibandingkan dengan nilai aslinya.</p>')
+                    for i, (column, (label, test_id)) in enumerate(zip(st.columns(len(EXAMPLES)), EXAMPLES.items())):
+                        column.button(label, key=f"ex{i}", on_click=use_example, args=(test_id,), width="stretch")
+                    pick = f"pick{ss.gen}"
+                    st.selectbox(f"Hasil uji lain ({len(data)} pilihan)", data.test_id.tolist(), index=None,
+                                 placeholder="Cari ID, serat, atau matriks...", format_func=example_label, key=pick,
+                                 on_change=lambda: use_example(ss[pick]))
+
                 elif STEPS[ss.step][0] == "Proses dan uji":
                     a, b = st.columns(2)
                     with a:
@@ -302,37 +359,38 @@ with st.container(key="card"):
                     chips.append(f'<span class="chip">Data latih: {S["n_terverifikasi"]} baris terverifikasi, '
                                  f'{S["n_belum"]} belum</span>')
 
-                    top, info = st.columns([3, 1])
+                    top = st.container()
                     with top:
-                        st.html(
-                            f'<div class="res-box"><p class="step-head">Perkiraan G_Ic propagation</p>'
-                            f'<div class="res-num">{num(estimate)}<span>J/m²</span></div>'
-                            f'<div class="res-sub">Rentang ½ sampai 2×: <b>{num(estimate / 2)}</b> sampai '
-                            f'<b>{num(estimate * 2)}</b> J/m²</div>'
-                            + (f'<div class="res-sub">Dihitung dengan model lengkap karena ada isian spesimen atau curing. '
-                               f'Rata-rata melesetnya lebih besar daripada model utama.</div>' if used_extra else
-                               f'<div class="res-sub">Saat diuji, {persen(S["dalam_2x"])} hasil asli jatuh di rentang '
-                               f'½ sampai 2× tebakannya.</div>')
-                            + f'<div class="chips">{"".join(chips)}</div></div>')
-                    with info:
-                        with st.popover("Akurasi", icon=":material/info:", width="stretch"):
-                            if used_extra:
-                                st.markdown(f"Perkiraan ini dari model lengkap: rata-rata meleset **{num(mae_full)} J/m²**. "
-                                            f"Angka di bawah untuk model utama.")
-                            st.markdown(
-                                f"Diuji pada jurnal yang tidak ikut dilatih:\n\n"
-                                f"- Model meleset rata-rata **{num(S['mae_model'])} J/m²**\n"
-                                f"- Tebakan nilai tengah meleset **{num(S['mae_median'])} J/m²**\n"
-                                f"- **{persen(S['dalam_2x'])}** tebakan jatuh di rentang ½ sampai 2×\n\n"
-                                + "".join(
-                                    f"Pada {x['n']} baris ({x['data']}): model {num(x['model_terpilih'])}, "
-                                    f"tebakan nilai tengah {num(x['median'])} J/m².\n\n"
-                                    for x in S.get("sensitivitas", [])[1:2])
-                                + f"Hanya pada {S['n_terverifikasi']} baris terverifikasi: model "
-                                f"{num(S['terverifikasi_saja']['model'])}, tebakan nilai tengah "
-                                f"{num(S['terverifikasi_saja']['median'])} J/m².\n\n"
-                                + "Gunakan sebagai gambaran kasar, bukan pengganti uji.")
-
+                        if example is None:
+                            st.html(
+                                f'<div class="res-box"><p class="step-head">Perkiraan G_Ic propagation</p>'
+                                f'<div class="res-num">{num(estimate)}<span>J/m²</span></div>'
+                                f'<div class="res-sub">Rentang ½ sampai 2×: <b>{num(estimate / 2)}</b> sampai '
+                                f'<b>{num(estimate * 2)}</b> J/m²</div>'
+                                + (f'<div class="res-sub">Dihitung dengan model lengkap karena ada isian spesimen atau curing. '
+                                   f'Rata-rata melesetnya lebih besar daripada model utama.</div>' if used_extra else
+                                   f'<div class="res-sub">Saat diuji, {persen(S["dalam_2x"])} hasil asli jatuh di rentang '
+                                   f'½ sampai 2× tebakannya.</div>')
+                                + f'<div class="chips">{"".join(chips)}</div></div>')
+                        else:
+                            actual = float(example[TARGET])
+                            gap_value = estimate - actual
+                            side_word = "terlalu tinggi" if gap_value > 0 else "terlalu rendah"
+                            ratio = estimate / actual
+                            size = (f"{num(ratio, 1)} kali nilai jurnal" if ratio >= 2
+                                    else f"{persen(abs(gap_value) / actual)} dari nilai jurnal")
+                            source = str(example.doi)
+                            url = source if source.startswith("http") else f"https://doi.org/{source}"
+                            st.html(
+                                f'<div class="res-box"><p class="step-head">Perbandingan dengan jurnal, hasil uji {ss.example[0]}</p>'
+                                f'<div class="duo"><div><p class="res-sub">Nilai di jurnal</p>'
+                                f'<div class="res-num">{num(actual)}<span>J/m²</span></div></div>'
+                                f'<div><p class="res-sub">Tebakan model</p>'
+                                f'<div class="res-num tebak">{num(estimate)}<span>J/m²</span></div></div></div>'
+                                f'<div class="res-sub">Tebakan <b>{side_word} {num(abs(gap_value))} J/m²</b> '
+                                f'({"tebakannya " if ratio >= 2 else ""}{size}).</div>'
+                                f'<div class="res-sub">Tebakan ini dari model yang dilatih tanpa data jurnal tersebut.</div>'
+                                f'<div class="res-sub">Sumber: <a href="{url}" target="_blank" rel="noopener">{source}</a></div></div>')
                     # Skala linear yang sama untuk kedua grafik, supaya posisinya bisa dibandingkan.
                     x_max = int(np.ceil(max(data[TARGET].max(), estimate * 2) / 500) * 500)
                     x_ticks = list(range(0, x_max + 1, 500 if x_max <= 3500 else 1000))
@@ -349,10 +407,25 @@ with st.container(key="card"):
                         color=ACCENT, strokeWidth=2.5).encode(
                         x=x_axis("nilai"), tooltip=[alt.Tooltip("nilai:Q", title="Perkiraan (J/m²)", format=",.0f")])
                     on_right = estimate > 0.75 * x_max
-                    label = alt.Chart(pd.DataFrame({"nilai": [estimate], "teks": [f"Perkiraan {num(estimate)}"]})).mark_text(
-                        color="#8a3f06", fontSize=12, fontWeight=600, baseline="bottom",
-                        align="right" if on_right else "left", dx=-5 if on_right else 5).encode(
-                        x=x_axis("nilai"), text="teks:N", y=alt.value(12))
+                    def tag(value, text, color, right, y):
+                        base = alt.Chart(pd.DataFrame({"nilai": [value], "teks": [text]}))
+                        style = dict(fontSize=12, fontWeight=600, baseline="bottom",
+                                     align="right" if right else "left", dx=-5 if right else 5)
+                        # Tepi putih di bawah teks supaya garis tidak memotong angkanya.
+                        return [layer.encode(x=x_axis("nilai"), text="teks:N", y=alt.value(y)) for layer in
+                                (base.mark_text(color="#fff", stroke="#fff", strokeWidth=4, **style),
+                                 base.mark_text(color=color, **style))]
+
+                    label = tag(estimate, f"Perkiraan {num(estimate)}", "#8a3f06", on_right, 12)
+
+                    marks, labels = [], []
+                    if example is not None:
+                        point = pd.DataFrame({"nilai": [actual]})
+                        marks = [alt.Chart(point).mark_rule(color="#fff", strokeWidth=5.5).encode(x=x_axis("nilai")),
+                                 alt.Chart(point).mark_rule(color=INK, strokeWidth=2.5, strokeDash=[5, 4]).encode(
+                                     x=x_axis("nilai"), tooltip=[alt.Tooltip("nilai:Q", title="Jurnal (J/m²)", format=",.0f")])]
+                        labels = tag(actual, f"Jurnal {num(actual)}", INK, actual > 0.75 * x_max, 28)
+                    journal_note = " Garis gelap putus-putus nilai di jurnal." if example is not None else ""
 
                     # Grafik 1: histogram semua data, data serupa ditumpuk di bawah
                     edges = np.arange(0, x_max + 1, 250)
@@ -378,14 +451,17 @@ with st.container(key="card"):
 
                     st.html(f'<p class="chart-title">Di mana posisi perkiraan ini?</p>'
                             f'<p class="chart-note">Sebaran {len(data)} hasil uji dari jurnal. Makin tinggi batang, makin banyak '
-                            f'hasil di kisaran itu. Garis jingga perkiraan model, bidang jingga muda rentang ½ sampai 2×.</p>')
+                            f'hasil di kisaran itu. Garis jingga perkiraan model, bidang jingga muda rentang ½ sampai 2×.{journal_note}</p>')
                     # Tepi putih supaya garis jingga tetap terlihat di atas batang teal.
                     halo = alt.Chart(pd.DataFrame({"nilai": [estimate]})).mark_rule(color="#fff", strokeWidth=5.5).encode(x=x_axis("nilai"))
-                    show((band + hist + halo + line + label).properties(height=230),
+                    show(alt.layer(band, hist, *marks[:1], halo, line, *marks[1:], *label, *labels).properties(height=230),
                          desc=f"Histogram {len(data)} hasil uji jurnal, perkiraan {num(estimate)} J/m²")
 
                     # Grafik 2: rentang hasil data serupa di tiap jurnal
-                    if len(similar):
+                    # Mode contoh hanya satu grafik: data serupanya bisa berasal dari jurnal contoh itu sendiri.
+                    if example is not None:
+                        pass
+                    elif len(similar):
                         sim = similar[["source_id", "test_id", "toughener_asli", TARGET, "doi"]].copy()
                         ranges = sim.groupby("source_id")[TARGET].agg(["min", "max", "median"]).reset_index()
                         order = ranges.sort_values("median").source_id.tolist()
@@ -404,7 +480,7 @@ with st.container(key="card"):
                             x=x_axis(TARGET), y=y_src,
                             tooltip=[alt.Tooltip("test_id", title="ID"), alt.Tooltip("toughener_asli", title="Toughener"),
                                      alt.Tooltip(f"{TARGET}:Q", title="J/m²", format=",.0f"), alt.Tooltip("doi", title="DOI")])
-                        show((band + spans + line + dots + label).properties(height=max(120, 22 * len(order) + 24),
+                        show(alt.layer(band, spans, line, dots, *label).properties(height=max(180, 22 * len(order) + 60),
                                                                              padding={"top": 8}),
                              desc=f"{len(sim)} hasil uji serupa dari {len(order)} jurnal dibanding perkiraan")
                     else:
